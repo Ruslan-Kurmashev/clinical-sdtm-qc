@@ -1,0 +1,44 @@
+.Rproj.user
+.Rhistory
+.RData
+.Ruserdata
+
+# R and RStudio local files
+.Rproj.user/
+.Renviron
+.Renviron.local
+# Local renv dependencies
+renv/library/
+renv/staging/
+renv/cache/
+renv/python/
+renv/sandbox/
+# Generated clinical outputs
+/output/
+/data/
+/data-raw/
+/08_quality_report.html
+/08_quality_report_files/
+/08_quality_report_cache/
+# Quarto temporary files
+.quarto/
+/_site/
+/_freeze/
+# Local configuration baseline
+/config/dependency_baseline.csv
+# Backup and temporary files
+*.bak
+*.backup
+*.tmp
+*.log
+*.swp
+*~
+# Credentials
+.env
+.env.*
+*.pem
+*.key
+# Operating system files
+.DS_Store
+Thumbs.db
+desktop.ini

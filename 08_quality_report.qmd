@@ -1,0 +1,1230 @@
+
+---
+title: "Clinical Trial Data Quality Report"
+subtitle: "Automated SDTM Data Validation and Clinical Consistency Assessment"
+author: "Ruslan Kurmashev"
+date: today
+date-format: "DD MMMM YYYY"
+lang: en
+format:
+  html:
+    theme: cosmo
+    toc: true
+    toc-depth: 3
+    toc-location: left
+    number-sections: true
+    embed-resources: true
+    code-fold: true
+    code-tools: true
+    code-copy: true
+    smooth-scroll: true
+    fig-width: 10
+    fig-height: 5
+    fig-dpi: 150
+engine: knitr
+execute:
+  echo: true
+  warning: false
+  message: false
+  error: false
+---
+
+```{r}
+#| label: setup
+#| include: false
+
+library(dplyr)
+library(knitr)
+
+options(
+  scipen = 999,
+  digits = 4
+)
+
+# ============================================================
+# Load pipeline outputs
+# ============================================================
+
+required_files <- c(
+  "config/rule_registry.csv",
+  "output/qc_summary.csv",
+  "output/qc_findings.csv",
+  "output/missing_data_profile.csv",
+  "output/dataset_summary.csv",
+  "output/exposure_reconciliation.csv",
+  "output/session_info.txt"
+)
+
+if (!all(file.exists(required_files))) {
+  stop(
+    paste(
+      "Missing pipeline outputs:",
+      paste(
+        required_files[!file.exists(required_files)],
+        collapse = ", "
+      ),
+      "Run 07_run_qc_pipeline.R before rendering."
+    )
+  )
+}
+
+read_output <- function(path, col_classes = NA) {
+  read.csv(
+    path,
+    stringsAsFactors = FALSE,
+    check.names = FALSE,
+    na.strings = "",
+    fileEncoding = "UTF-8",
+    colClasses = col_classes
+  )
+}
+
+registry <- read_output(
+  "config/rule_registry.csv"
+)
+
+qc <- read_output(
+  "output/qc_summary.csv"
+)
+
+findings <- read_output(
+  "output/qc_findings.csv",
+  col_classes = "character"
+)
+
+missing_data <- read_output(
+  "output/missing_data_profile.csv"
+)
+
+datasets <- read_output(
+  "output/dataset_summary.csv"
+)
+
+exposure <- read_output(
+  "output/exposure_reconciliation.csv"
+)
+
+session_metadata <- readLines(
+  "output/session_info.txt",
+  warn = FALSE
+)
+
+# ============================================================
+# Validate consistency of exported outputs
+# ============================================================
+
+stopifnot(
+  !anyDuplicated(registry$Rule_ID),
+  !anyDuplicated(qc$Rule_ID),
+  setequal(registry$Rule_ID, qc$Rule_ID),
+  all(findings$Rule_ID %in% qc$Rule_ID),
+  nrow(missing_data) == sum(datasets$Variables),
+  all(
+    qc$Total ==
+      qc$Passed +
+      qc$Errors +
+      qc$Review +
+      qc$Information +
+      qc$Not_Evaluable +
+      qc$Not_Applicable
+  )
+)
+
+finding_statuses <- c(
+  "ERROR",
+  "REVIEW",
+  "INFO",
+  "NOT_EVALUABLE"
+)
+
+summary_columns <- c(
+  "Errors",
+  "Review",
+  "Information",
+  "Not_Evaluable"
+)
+
+for (i in seq_along(finding_statuses)) {
+
+  for (j in seq_len(nrow(qc))) {
+
+    actual <- sum(
+      findings$Rule_ID == qc$Rule_ID[j] &
+        findings$Status == finding_statuses[i],
+      na.rm = TRUE
+    )
+
+    expected <- qc[[summary_columns[i]]][j]
+
+    stopifnot(actual == expected)
+  }
+}
+
+# ============================================================
+# Calculate report metrics
+# ============================================================
+
+total_records <- sum(datasets$Records)
+total_variables <- sum(datasets$Variables)
+total_rules <- nrow(qc)
+
+error_pairs <- sum(qc$Errors)
+
+priority_rules <- qc %>%
+  filter(Errors > 0 | Review > 0) %>%
+  arrange(desc(Errors), desc(Review))
+
+ae_errors <- findings %>%
+  filter(
+    Domain == "AE",
+    Unit == "Records",
+    Status == "ERROR",
+    !is.na(STUDYID),
+    !is.na(USUBJID),
+    !is.na(AESEQ)
+  ) %>%
+  distinct(STUDYID, USUBJID, AESEQ)
+
+unique_ae_errors <- nrow(ae_errors)
+
+affected_subjects <- ae_errors %>%
+  distinct(STUDYID, USUBJID) %>%
+  nrow()
+
+rule_statuses <- c(
+  "PASS",
+  "INCOMPLETE",
+  "INFO",
+  "REVIEW",
+  "ERROR",
+  "NOT_EVALUABLE",
+  "NOT_APPLICABLE"
+)
+
+status_distribution <- data.frame(
+  Status = rule_statuses,
+  Rules = as.integer(
+    table(
+      factor(
+        qc$Rule_Status,
+        levels = rule_statuses
+      )
+    )
+  )
+)
+
+status_distribution <- status_distribution %>%
+  mutate(
+    Percentage = round(
+      100 * Rules / total_rules,
+      2
+    )
+  )
+
+status_colours <- c(
+  PASS = "#27866B",
+  INCOMPLETE = "#8B95A5",
+  INFO = "#3976B8",
+  REVIEW = "#D49B37",
+  ERROR = "#BB4D4D",
+  NOT_EVALUABLE = "#B5BBC5",
+  NOT_APPLICABLE = "#D9DDE3"
+)
+
+get_rule_count <- function(rule_id, column) {
+
+  index <- match(rule_id, qc$Rule_ID)
+
+  if (is.na(index)) {
+    stop(paste("Required rule not found:", rule_id))
+  }
+
+  qc[[column]][index]
+}
+
+# ============================================================
+# Optional interactive table support
+# ============================================================
+
+report_table <- function(data, page_length = 10) {
+
+  if (requireNamespace("DT", quietly = TRUE)) {
+
+    DT::datatable(
+      data,
+      rownames = FALSE,
+      escape = TRUE,
+      filter = "top",
+      options = list(
+        pageLength = page_length,
+        scrollX = TRUE,
+        autoWidth = TRUE,
+        lengthMenu = c(10, 25, 50, 100)
+      )
+    )
+
+  } else {
+
+    knitr::kable(
+      data,
+      format = "pipe",
+      row.names = FALSE
+    )
+  }
+}
+```
+
+# Executive Summary
+
+This report presents a reproducible assessment of clinical
+data quality using publicly available SDTM demonstration
+datasets distributed through the Pharmaverse ecosystem.
+
+The validation framework integrates structural integrity,
+data completeness, adverse event consistency, exposure
+reconciliation and temporal validation.
+
+::: {.callout-note}
+## Scope of assessment
+
+This is an independent open-source portfolio project.
+It is not an official Pharmaverse validation product,
+a regulatory submission assessment, or an exhaustive
+CDISC compliance certification.
+:::
+
+```{r}
+#| label: executive-metrics
+#| echo: false
+
+executive_metrics <- data.frame(
+
+  Metric = c(
+    "Clinical records analysed",
+    "Variables profiled",
+    "Registered QC rules",
+    "Rules with ERROR status",
+    "Rules with REVIEW status",
+    "Error rule-record pairs",
+    "Unique AE records with errors",
+    "Subjects affected by AE errors"
+  ),
+
+  Result = c(
+    total_records,
+    total_variables,
+    total_rules,
+    sum(qc$Rule_Status == "ERROR"),
+    sum(qc$Rule_Status == "REVIEW"),
+    error_pairs,
+    unique_ae_errors,
+    affected_subjects
+  )
+)
+
+knitr::kable(
+  executive_metrics,
+  align = c("l", "r")
+)
+```
+
+The pipeline evaluated **`r total_rules` quality control
+rules** across **`r format(total_records, big.mark = ",")`
+clinical records** and identified **`r unique_ae_errors`
+unique adverse event records** with internal inconsistencies,
+affecting **`r affected_subjects` subjects**.
+
+# Dataset Overview
+
+The assessment covers three foundational clinical domains:
+
+- **DM:** Demographics.
+- **AE:** Adverse Events.
+- **EX:** Exposure.
+
+```{r}
+#| label: dataset-overview
+#| echo: false
+
+knitr::kable(
+  datasets,
+  align = c("l", "r", "r", "r")
+)
+```
+
+```{r}
+#| label: fig-domain-records
+#| fig-cap: "Number of clinical records by SDTM domain."
+#| echo: false
+
+par(
+  mar = c(4, 5, 2, 1),
+  las = 1
+)
+
+positions <- barplot(
+  datasets$Records,
+  names.arg = datasets$Domain,
+  col = c("#3976B8", "#27866B", "#8393AC"),
+  border = NA,
+  ylim = c(0, max(datasets$Records) * 1.18),
+  ylab = "Clinical records"
+)
+
+text(
+  positions,
+  datasets$Records,
+  labels = format(
+    datasets$Records,
+    big.mark = ","
+  ),
+  pos = 3,
+  cex = 1.1
+)
+```
+
+Record counts and participant counts are different measures.
+A participant may contribute multiple AE or EX records.
+
+# Validation Methodology
+
+The validation framework consists of reusable R functions,
+a machine-readable rule registry and automated result
+consolidation.
+
+The pipeline performs:
+
+1. Missing and duplicate record key checks.
+2. Cross-domain referential integrity checks.
+3. Variable-level missing data profiling.
+4. Adverse event seriousness consistency checks.
+5. Treatment dose and exposure checks.
+6. Calendar date sequence validation.
+7. SDTM study day recalculation.
+8. Treatment date reconciliation.
+
+## QC Status Definitions
+
+```{r}
+#| label: status-definitions
+#| echo: false
+
+definitions <- data.frame(
+
+  Status = c(
+    "PASS",
+    "ERROR",
+    "REVIEW",
+    "INFO",
+    "NOT_EVALUABLE",
+    "NOT_APPLICABLE",
+    "INCOMPLETE"
+  ),
+
+  Definition = c(
+    "Applicable check completed without a finding.",
+    "Internal inconsistency under a defined QC rule.",
+    "Finding requiring medical or technical review.",
+    "Contextual observation, not necessarily a defect.",
+    "Insufficient information to perform the check.",
+    "Rule does not apply to the observation.",
+    "Rule-level status indicating incomplete evaluability."
+  )
+)
+
+knitr::kable(definitions)
+```
+
+These categories are project-defined and should not be
+interpreted as official CDISC CORE severity classifications.
+
+# Overall Quality Control Results
+
+```{r}
+#| label: status-summary
+#| echo: false
+
+knitr::kable(
+  status_distribution %>%
+    filter(Rules > 0)
+)
+```
+
+```{r}
+#| label: fig-rule-status
+#| fig-cap: "Distribution of rule-level QC outcomes."
+#| echo: false
+
+plot_data <- status_distribution %>%
+  filter(Rules > 0)
+
+par(
+  mar = c(5, 9, 2, 2),
+  las = 1
+)
+
+positions <- barplot(
+  rev(plot_data$Rules),
+  names.arg = rev(plot_data$Status),
+  horiz = TRUE,
+  col = status_colours[rev(plot_data$Status)],
+  border = NA,
+  xlim = c(0, max(plot_data$Rules) * 1.2),
+  xlab = "Number of QC rules"
+)
+
+text(
+  rev(plot_data$Rules),
+  positions,
+  labels = rev(plot_data$Rules),
+  pos = 4
+)
+```
+
+Rule-level counts do not represent the number of unique
+clinical records affected. Multiple rules can identify
+the same underlying observation.
+
+## Priority Findings
+
+```{r}
+#| label: priority-rules
+#| echo: false
+
+report_table(
+  priority_rules %>%
+    select(
+      Rule_ID,
+      Domain,
+      Description,
+      Unit,
+      Errors,
+      Review,
+      Rule_Status
+    )
+)
+```
+
+# Subject Integrity and Cross-Domain Validation
+
+```{r}
+#| label: subject-integrity
+#| echo: false
+
+integrity_rules <- qc %>%
+  filter(
+    grepl("^KEY-|^REF-", Rule_ID)
+  ) %>%
+  select(
+    Rule_ID,
+    Domain,
+    Description,
+    Total,
+    Passed,
+    Errors,
+    Review,
+    Not_Evaluable,
+    Rule_Status
+  )
+
+report_table(integrity_rules)
+```
+
+Subject-level reconciliation distinguishes missing clinical
+records from genuine referential integrity inconsistencies.
+
+The absence of an exposure record does not automatically
+indicate an error, particularly for screen failures.
+
+# Missing Data Assessment
+
+```{r}
+#| label: missing-profile-summary
+#| echo: false
+
+missing_overview <- missing_data %>%
+  group_by(Domain) %>%
+  summarise(
+    Variables = n(),
+    Complete = sum(
+      Total_Records > 0 &
+        Missing_Total == 0
+    ),
+    Partial = sum(
+      Missing_Total > 0 &
+        Missing_Total < Total_Records
+    ),
+    Completely_Missing = sum(
+      Total_Records > 0 &
+        Missing_Total == Total_Records
+    ),
+    .groups = "drop"
+  )
+
+knitr::kable(missing_overview)
+```
+
+```{r}
+#| label: fig-missing-profile
+#| fig-cap: "Variable completeness by SDTM domain."
+#| echo: false
+
+missing_matrix <- t(
+  as.matrix(
+    missing_overview[
+      c(
+        "Complete",
+        "Partial",
+        "Completely_Missing"
+      )
+    ]
+  )
+)
+
+colnames(missing_matrix) <-
+  missing_overview$Domain
+
+par(
+  mar = c(4, 5, 4, 1),
+  las = 1
+)
+
+barplot(
+  missing_matrix,
+  col = c(
+    "#27866B",
+    "#D49B37",
+    "#A0A7B2"
+  ),
+  border = NA,
+  ylab = "Number of variables",
+  ylim = c(
+    0,
+    max(missing_overview$Variables) * 1.25
+  )
+)
+
+legend(
+  "top",
+  legend = c(
+    "Complete",
+    "Partial",
+    "Completely missing"
+  ),
+  fill = c(
+    "#27866B",
+    "#D49B37",
+    "#A0A7B2"
+  ),
+  horiz = TRUE,
+  bty = "n",
+  cex = 0.85
+)
+```
+
+## Completely Missing Variables
+
+```{r}
+#| label: completely-missing-variables
+#| echo: false
+
+completely_missing <- missing_data %>%
+  filter(
+    Total_Records > 0,
+    Missing_Total == Total_Records
+  ) %>%
+  select(
+    Domain,
+    Variable,
+    Total_Records,
+    Missing_Total,
+    Missing_Percent
+  )
+
+knitr::kable(completely_missing)
+```
+
+## Full Missing Data Profile
+
+```{r}
+#| label: full-missing-profile
+#| echo: false
+
+report_table(
+  missing_data %>%
+    arrange(
+      desc(Missing_Percent),
+      Domain,
+      Variable
+    ),
+  page_length = 15
+)
+```
+
+::: {.callout-important}
+## Interpretation of missingness
+
+A missing value does not necessarily indicate a data quality
+defect. Interpretation requires consideration of variable
+applicability, study design, source data, controlled
+terminology and dataset specifications.
+:::
+
+# Adverse Event Safety Validation
+
+## Seriousness Consistency
+
+The validation framework evaluates the consistency of
+the overall seriousness flag (AESER) against selected
+clinical seriousness criteria:
+
+- Death.
+- Life-threatening events.
+- Hospitalisation or prolonged hospitalisation.
+- Significant disability or incapacity.
+- Congenital anomaly or birth defect.
+
+```{r}
+#| label: ae-validation-results
+#| echo: false
+
+ae_rule_summary <- qc %>%
+  filter(grepl("^AE-", Rule_ID)) %>%
+  select(
+    Rule_ID,
+    Description,
+    Passed,
+    Errors,
+    Review,
+    Information,
+    Not_Evaluable,
+    Not_Applicable,
+    Rule_Status
+  )
+
+knitr::kable(ae_rule_summary)
+```
+
+The analysis identified
+**`r get_rule_count("AE-001", "Errors")`
+records** in which a non-serious event classification
+conflicted with at least one selected seriousness criterion.
+
+Additionally,
+**`r get_rule_count("AE-007", "Errors")`
+fatal outcome records** were classified as non-serious.
+
+The same record can appear in both findings categories.
+
+## Seriousness Criterion Breakdown
+
+```{r}
+#| label: seriousness-criteria
+#| echo: false
+
+sae_findings <- findings %>%
+  filter(
+    Rule_ID == "AE-001",
+    Status == "ERROR"
+  )
+
+criterion_codes <- c(
+  "AESDTH",
+  "AESLIFE",
+  "AESHOSP",
+  "AESDISAB",
+  "AESCONG"
+)
+
+criterion_names <- c(
+  "Death",
+  "Life threatening",
+  "Hospitalisation",
+  "Disability",
+  "Congenital anomaly"
+)
+
+criterion_counts <- vapply(
+  criterion_codes,
+  function(code) {
+    sum(
+      grepl(
+        paste0(
+          "(^| \\| )",
+          code,
+          "=Y($| \\| )"
+        ),
+        sae_findings$Evidence
+      ),
+      na.rm = TRUE
+    )
+  },
+  integer(1)
+)
+
+criteria_summary <- data.frame(
+  Criterion = criterion_codes,
+  Description = criterion_names,
+  Records = unname(criterion_counts)
+)
+
+knitr::kable(criteria_summary)
+```
+
+```{r}
+#| label: fig-seriousness-criteria
+#| fig-cap: "Positive seriousness criteria among inconsistent AE records."
+#| echo: false
+
+criterion_plot <- criteria_summary %>%
+  arrange(Records)
+
+par(
+  mar = c(5, 11, 2, 2),
+  las = 1
+)
+
+positions <- barplot(
+  criterion_plot$Records,
+  names.arg = criterion_plot$Description,
+  horiz = TRUE,
+  col = "#BB4D4D",
+  border = NA,
+  xlim = c(
+    0,
+    max(1, criterion_plot$Records) * 1.2
+  ),
+  xlab = "Positive criteria"
+)
+
+text(
+  criterion_plot$Records,
+  positions,
+  labels = criterion_plot$Records,
+  pos = 4
+)
+```
+
+One event may satisfy multiple seriousness criteria.
+Consequently, criterion counts must not be interpreted
+as counts of unique adverse events.
+
+## Causality and Outcome Completeness
+
+The pipeline identified
+**`r get_rule_count("AE-005", "Review")`
+records** with missing causality assessments and
+**`r get_rule_count("AE-006", "Information")`
+unresolved events** without documented end dates.
+
+Missing end dates for unresolved events are treated
+as contextual observations rather than automatic errors.
+
+# Exposure Data Validation
+
+```{r}
+#| label: exposure-rule-summary
+#| echo: false
+
+exposure_rules <- qc %>%
+  filter(grepl("^EX-", Rule_ID)) %>%
+  select(
+    Rule_ID,
+    Description,
+    Unit,
+    Passed,
+    Errors,
+    Review,
+    Information,
+    Not_Evaluable,
+    Not_Applicable,
+    Rule_Status
+  )
+
+report_table(exposure_rules)
+```
+
+Exposure checks assess negative doses, missing doses,
+dose units and context-dependent placebo dose conventions.
+
+Cross-domain reconciliation evaluates whether treatment
+dates documented in DM are consistent with exposure records.
+
+## Treatment Date Reconciliation
+
+```{r}
+#| label: exposure-reconciliation
+#| echo: false
+
+reconciliation_overview <- qc %>%
+  filter(
+    Rule_ID %in% c(
+      "TMP-006",
+      "TMP-007",
+      "TMP-008"
+    )
+  ) %>%
+  select(
+    Rule_ID,
+    Description,
+    Passed,
+    Errors,
+    Review,
+    Not_Evaluable,
+    Rule_Status
+  )
+
+knitr::kable(reconciliation_overview)
+```
+
+## Subjects Requiring Treatment Date Review
+
+```{r}
+#| label: treatment-date-findings
+#| echo: false
+
+date_review <- exposure %>%
+  filter(
+    Last_Date_Before_EX_Start == "REVIEW"
+  ) %>%
+  select(
+    STUDYID,
+    USUBJID,
+    DM_Last_Date,
+    Latest_Known_EX_Start,
+    Last_Date_Before_EX_Start
+  )
+
+date_review$Difference_Days <- as.numeric(
+  as.Date(date_review$Latest_Known_EX_Start) -
+    as.Date(date_review$DM_Last_Date)
+)
+
+knitr::kable(date_review)
+```
+
+These findings require review of the study-specific exposure
+record structure and treatment date derivation rules.
+
+# Temporal Consistency Assessment
+
+## Calendar Date Validation
+
+```{r}
+#| label: chronological-validation
+#| echo: false
+
+calendar_rules <- qc %>%
+  filter(grepl("^TMP-001", Rule_ID)) %>%
+  select(
+    Rule_ID,
+    Domain,
+    Description,
+    Total,
+    Passed,
+    Errors,
+    Not_Evaluable,
+    Rule_Status
+  )
+
+knitr::kable(calendar_rules)
+```
+
+Chronological checks use complete calendar dates.
+Partial or invalid calendar dates are not imputed.
+
+The validation does not assess time-of-day ordering or
+every permissible ISO 8601 representation.
+
+## SDTM Study Day Validation
+
+Study days are calculated relative to the subject reference
+start date (RFSTDTC).
+
+For an event date D and reference date R:
+
+- If D is on or after R, study day = D - R + 1.
+- If D precedes R, study day = D - R.
+
+There is no study day zero.
+
+```{r}
+#| label: study-day-validation
+#| echo: false
+
+study_day_rules <- qc %>%
+  filter(
+    grepl(
+      "^TMP-003|^TMP-005",
+      Rule_ID
+    )
+  ) %>%
+  select(
+    Rule_ID,
+    Domain,
+    Passed,
+    Errors,
+    Review,
+    Not_Evaluable,
+    Rule_Status
+  )
+
+knitr::kable(study_day_rules)
+```
+
+## Study Day Inconsistencies
+
+```{r}
+#| label: study-day-findings
+#| echo: false
+
+study_day_findings <- findings %>%
+  filter(
+    grepl("^TMP-003", Rule_ID),
+    Status == "ERROR"
+  ) %>%
+  select(
+    Rule_ID,
+    STUDYID,
+    USUBJID,
+    AESEQ,
+    EXSEQ,
+    Evidence
+  )
+
+knitr::kable(study_day_findings)
+```
+
+The findings demonstrate discrepancies between recorded
+and independently recalculated study days. Without source
+records, the incorrect underlying variable cannot be
+determined conclusively.
+
+# Detailed QC Findings
+
+The following table includes all ERROR and REVIEW
+findings exported by the validation pipeline.
+
+Where interactive table support is available, findings
+can be searched, filtered and sorted.
+
+```{r}
+#| label: detailed-findings
+#| echo: false
+
+actionable_findings <- findings %>%
+  filter(
+    Status %in% c(
+      "ERROR",
+      "REVIEW"
+    )
+  ) %>%
+  arrange(
+    match(Status, c("ERROR", "REVIEW")),
+    Rule_ID,
+    USUBJID
+  ) %>%
+  select(
+    Rule_ID,
+    Domain,
+    Status,
+    Unit,
+    USUBJID,
+    AESEQ,
+    EXSEQ,
+    Evidence
+  )
+
+report_table(
+  actionable_findings,
+  page_length = 15
+)
+```
+
+# Rule Registry
+
+The rule registry documents the identifier, domain,
+category, description, unit of assessment and conceptual
+basis for each implemented validation rule.
+
+```{r}
+#| label: complete-rule-registry
+#| echo: false
+
+report_table(
+  registry,
+  page_length = 15
+)
+```
+
+## Full QC Rule Results
+
+```{r}
+#| label: complete-qc-summary
+#| echo: false
+
+report_table(
+  qc %>%
+    select(
+      Rule_ID,
+      Domain,
+      Description,
+      Unit,
+      Total,
+      Passed,
+      Errors,
+      Review,
+      Information,
+      Not_Evaluable,
+      Not_Applicable,
+      Rule_Status
+    ),
+  page_length = 15
+)
+```
+
+# Software Quality and Reproducibility
+
+The project separates clinical data validation functions
+from pipeline execution and report generation.
+
+Its architecture includes:
+
+- Reusable R quality control functions.
+- Synthetic unit tests.
+- Negative and boundary case tests.
+- Regression tests using reference datasets.
+- Machine-readable rule definitions.
+- CSV-based findings and summary reports.
+- Computational environment metadata.
+
+The report checks consistency between the exported rule
+registry, QC summaries and findings before displaying
+results.
+
+The test suite must be executed separately. This report
+does not independently certify test execution or complete
+software test coverage.
+
+## Generated Outputs
+
+```{r}
+#| label: output-files
+#| echo: false
+
+output_inventory <- data.frame(
+
+  File = required_files,
+
+  Size_KB = round(
+    file.info(required_files)$size / 1024,
+    2
+  )
+)
+
+knitr::kable(output_inventory)
+```
+
+## Pipeline Output Timestamp
+
+```{r}
+#| label: output-timestamp
+#| echo: false
+
+cat(
+  format(
+    file.info(
+      "output/qc_summary.csv"
+    )$mtime,
+    "%Y-%m-%d %H:%M:%S %Z"
+  )
+)
+```
+
+This timestamp describes the exported summary file,
+rather than independently verified execution provenance.
+
+## Computational Environment
+
+```{r}
+#| label: environment-metadata
+#| echo: false
+
+cat(
+  paste(
+    session_metadata,
+    collapse = "\n"
+  )
+)
+```
+
+# Limitations
+
+This assessment has several important limitations:
+
+1. The input datasets are demonstration datasets rather
+   than independently reviewed clinical source records.
+
+2. The implemented rules represent a selected validation
+   framework, not exhaustive SDTM compliance testing.
+
+3. Medical coding checks do not include verification
+   against a complete licensed MedDRA dictionary.
+
+4. Missing values may be appropriate depending on
+   clinical context and dataset specifications.
+
+5. Calendar date validation does not establish full
+   date-time or ISO 8601 compliance.
+
+6. Certain exposure checks depend on study-specific
+   dose and treatment conventions.
+
+7. Identified inconsistencies do not establish clinical
+   negligence, regulatory violations or causal drug
+   safety conclusions.
+
+8. Automated findings require appropriate medical,
+   statistical and technical interpretation.
+
+9. The framework has not been qualified or validated
+   for use in a regulated production environment.
+
+# Conclusion
+
+The Clinical Trial Data Quality and Validation Pipeline
+demonstrates a structured and reproducible approach to
+clinical dataset assessment.
+
+The framework integrates automated data quality checks,
+clinical consistency assessment, traceable rule
+definitions and reproducible reporting.
+
+In this demonstration, the pipeline evaluated
+**`r total_rules` QC rules** and identified
+**`r unique_ae_errors` unique AE records with errors**
+across **`r affected_subjects` subjects**.
+
+The project provides a foundation for further development
+in clinical data engineering, statistical programming,
+pharmaceutical data quality and open-source
+clinical research software.
+
+# Technical References
+
+- [Pharmaverse](https://pharmaverse.org/)
+- [Pharmaverse SDTM Reference Datasets](https://github.com/pharmaverse/pharmaversesdtm)
+- [CDISC SDTM Standards](https://www.cdisc.org/standards/foundational/sdtm)
+- [ICH Efficacy Guidelines](https://www.ich.org/page/efficacy-guidelines)
+- [FDA: What is a Serious Adverse Event?](https://www.fda.gov/safety/reporting-serious-problems-fda/what-serious-adverse-event)
+- [testthat](https://testthat.r-lib.org/)
+- [Quarto](https://quarto.org/)
+
+---
+
+**Developed by Ruslan Kurmashev**
+
+Independent Clinical Data Science and Quality Engineering
+Portfolio Project.
+
+Demonstration and research purposes only.

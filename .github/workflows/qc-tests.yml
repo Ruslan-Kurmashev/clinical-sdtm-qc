@@ -1,0 +1,334 @@
+
+# ============================================================
+# Clinical Trial Data Quality and Validation Pipeline
+# Continuous Integration Workflow
+# Author: Ruslan Kurmashev
+# ============================================================
+
+name: Clinical Data Quality CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: qc-ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+
+  clinical-data-quality:
+
+    name: Clinical QC Validation
+
+    runs-on: ubuntu-24.04
+
+    timeout-minutes: 45
+
+    env:
+      TZ: UTC
+      RENV_CONFIG_AUTO_SNAPSHOT: "FALSE"
+      RENV_CONFIG_PAK_ENABLED: "FALSE"
+
+    steps:
+
+      # ======================================================
+      # 1. Checkout source code
+      # ======================================================
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      # ======================================================
+      # 2. Install system dependencies
+      # ======================================================
+
+      - name: Install Linux system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential \
+            libcurl4-openssl-dev \
+            libssl-dev \
+            libxml2-dev \
+            libfontconfig1-dev \
+            libfreetype6-dev \
+            libpng-dev \
+            libicu-dev \
+            libgit2-dev
+
+      # ======================================================
+      # 3. Configure R
+      # ======================================================
+
+      - name: Set up R
+        uses: r-lib/actions/setup-r@v2
+        with:
+          r-version: "4.5.3"
+          use-public-rspm: true
+
+      # ======================================================
+      # 4. Restore the locked R environment
+      # ======================================================
+
+      - name: Restore renv environment
+        uses: r-lib/actions/setup-renv@v2
+
+      # ======================================================
+      # 5. Configure Quarto
+      # ======================================================
+
+      - name: Set up Quarto
+        uses: quarto-dev/quarto-actions/setup@v2
+
+      # ======================================================
+      # 6. Verify software environment
+      # ======================================================
+
+      - name: Verify R and package compatibility
+        run: |
+          Rscript -e '
+            stopifnot(
+              as.character(getRversion()) == "4.5.3",
+              packageVersion("pharmaversesdtm") == "1.6.0",
+              packageVersion("rlang") >= "1.3.0",
+              requireNamespace("httr2", quietly = TRUE),
+              requireNamespace("DT", quietly = TRUE)
+            )
+
+            status <- renv::status()
+
+            stopifnot(
+              isTRUE(status$synchronized)
+            )
+
+            print(sessionInfo())
+          '
+
+      - name: Verify Quarto installation
+        run: quarto --version
+
+      # ======================================================
+      # 7. Automated integration and regression tests
+      # ======================================================
+
+      - name: Run unit regression and integration tests
+        run: |
+          Rscript 10_pipeline_integration_tests.R
+
+      - name: Verify integration test results
+        run: |
+          Rscript -e '
+            result <- read.csv(
+              "output/integration_test_summary.csv"
+            )
+
+            stopifnot(
+              nrow(result) == 13,
+              all(result$Status == "PASS")
+            )
+
+            print(result)
+
+            cat("Integration tests: 13/13 PASS\n")
+          '
+
+      # ======================================================
+      # 8. Code coverage
+      # ======================================================
+
+      - name: Measure QC library code coverage
+        run: |
+          Rscript 09_code_coverage.R
+
+      - name: Enforce minimum code coverage
+        run: |
+          Rscript -e '
+            coverage <- read.csv(
+              "output/code_coverage_summary.csv"
+            )
+
+            stopifnot(
+              nrow(coverage) == 1,
+              is.finite(coverage$Coverage_Percent),
+              coverage$Coverage_Percent >= 90
+            )
+
+            print(coverage)
+
+            cat(
+              "Code coverage threshold: PASS\n"
+            )
+          '
+
+      # ======================================================
+      # 9. Execute clinical data quality pipeline
+      # ======================================================
+
+      - name: Execute automated clinical QC pipeline
+        run: |
+          Rscript 07_run_qc_pipeline.R
+
+      # ======================================================
+      # 10. Verify clinical QC results
+      # ======================================================
+
+      - name: Validate clinical QC outputs
+        run: |
+          Rscript -e '
+            datasets <- read.csv(
+              "output/dataset_summary.csv"
+            )
+
+            qc <- read.csv(
+              "output/qc_summary.csv"
+            )
+
+            findings <- read.csv(
+              "output/qc_findings.csv",
+              colClasses = "character",
+              na.strings = ""
+            )
+
+            registry <- read.csv(
+              "config/rule_registry.csv"
+            )
+
+            stopifnot(
+              sum(datasets$Records) == 2088,
+              sum(datasets$Variables) == 80,
+              nrow(registry) == 50,
+              nrow(qc) == 50,
+              sum(qc$Errors) == 37,
+              !anyDuplicated(qc$Rule_ID)
+            )
+
+            ae_errors <- subset(
+              findings,
+              Domain == "AE" &
+                Unit == "Records" &
+                Status == "ERROR" &
+                !is.na(STUDYID) &
+                !is.na(USUBJID) &
+                !is.na(AESEQ)
+            )
+
+            unique_errors <- unique(
+              ae_errors[
+                c("STUDYID", "USUBJID", "AESEQ")
+              ]
+            )
+
+            affected_subjects <- unique(
+              unique_errors[
+                c("STUDYID", "USUBJID")
+              ]
+            )
+
+            stopifnot(
+              nrow(unique_errors) == 34,
+              nrow(affected_subjects) == 21
+            )
+
+            cat("Clinical QC output validation: PASS\n")
+          '
+
+      # ======================================================
+      # 11. Render the HTML report
+      # ======================================================
+
+      - name: Render clinical data quality report
+        run: |
+          quarto render 08_quality_report.qmd --to html
+
+      - name: Verify generated HTML report
+        run: |
+          test -s 08_quality_report.html
+
+      # ======================================================
+      # 12. Verify deterministic reproducibility
+      # ======================================================
+
+      - name: Verify deterministic analytical outputs
+        run: |
+          Rscript -e '
+            results <- read.csv(
+              "output/reproducibility_checksums.csv"
+            )
+
+            stopifnot(
+              nrow(results) == 6,
+              all(results$Identical)
+            )
+
+            print(
+              results[c("File", "Identical")]
+            )
+
+            cat("CSV reproducibility: 6/6 PASS\n")
+          '
+
+      # ======================================================
+      # 13. Generate GitHub Actions summary
+      # ======================================================
+
+      - name: Generate CI summary
+        run: |
+          Rscript -e '
+            coverage <- read.csv(
+              "output/code_coverage_summary.csv"
+            )
+
+            qc <- read.csv(
+              "output/qc_summary.csv"
+            )
+
+            integration <- read.csv(
+              "output/integration_test_summary.csv"
+            )
+
+            summary_lines <- c(
+              "## Clinical Data Quality CI",
+              "",
+              "| Metric | Result |",
+              "|---|---:|",
+              "| Clinical records | 2,088 |",
+              "| Variables profiled | 80 |",
+              paste0(
+                "| QC rules | ",
+                nrow(qc),
+                " |"
+              ),
+              paste0(
+                "| QC library code coverage | ",
+                coverage$Coverage_Percent,
+                "% |"
+              ),
+              paste0(
+                "| Integration checks | ",
+                sum(integration$Status == "PASS"),
+                "/",
+                nrow(integration),
+                " |"
+              ),
+              "| CSV reproducibility | 6/6 |",
+              "| Unique AE records with errors | 34 |",
+              "| Affected subjects | 21 |",
+              "| HTML report | Generated |",
+              "",
+              "All mandatory CI checks completed."
+            )
+
+            cat(
+              paste(summary_lines, collapse = "\n"),
+              "\n",
+              file = Sys.getenv("GITHUB_STEP_SUMMARY"),
+              append = TRUE
+            )
+          '
+
+# End of Continuous Integration Workflow

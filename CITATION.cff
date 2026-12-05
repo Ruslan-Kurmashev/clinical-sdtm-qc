@@ -1,0 +1,36 @@
+
+cff-version: 1.2.0
+
+message: "If you use this software, please cite it using the metadata below."
+
+title: "Clinical Trial Data Quality and Validation Pipeline"
+
+type: software
+
+authors:
+  - family-names: "Kurmashev"
+    given-names: "Ruslan"
+
+abstract: >
+  A reproducible R-based framework for automated clinical trial
+  data quality assessment using CDISC SDTM demonstration datasets.
+  The software implements structural integrity checks, data
+  completeness profiling, adverse event consistency validation,
+  treatment exposure reconciliation, temporal consistency checks,
+  automated software testing and clinical quality reporting.
+
+keywords:
+  - clinical data management
+  - clinical data quality
+  - clinical trials
+  - CDISC
+  - SDTM
+  - pharmaverse
+  - pharmacovigilance
+  - pharmaceutical data science
+  - research software engineering
+  - reproducible research
+  - R
+  - automated validation
+
+license: Apache-2.0
