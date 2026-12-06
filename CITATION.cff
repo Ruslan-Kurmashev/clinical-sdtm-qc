@@ -34,3 +34,7 @@ keywords:
   - automated validation
 
 license: Apache-2.0
+
+version: "1.0.0"
+
+repository-code: "https://github.com/Ruslan-Kurmashev/clinical-sdtm-qc"

@@ -1113,9 +1113,38 @@ test_that("Pharmaverse temporal validation remains reproducible", {
   mismatch <- ae_days %>%
     filter(QC_Status == "MISMATCH")
 
+  # Independently identify the expected inconsistent record.
+  expected_mismatch <- ae %>%
+    inner_join(
+      dm %>%
+        select(STUDYID, USUBJID, RFSTDTC),
+      by = c("STUDYID", "USUBJID")
+    ) %>%
+    filter(
+      !is.na(AESTDY),
+      AESTDY == 366,
+      !is.na(AESTDTC),
+      !is.na(RFSTDTC),
+      substr(AESTDTC, 1, 10) ==
+        substr(RFSTDTC, 1, 10)
+    )
+
+  expect_equal(nrow(expected_mismatch), 1L)
+  expect_equal(nrow(mismatch), 1L)
+
   expect_equal(
-    as.vector(mismatch$USUBJID),
-    "01-716-1063"
+    as.character(mismatch$STUDYID),
+    as.character(expected_mismatch$STUDYID)
+  )
+
+  expect_equal(
+    as.character(mismatch$USUBJID),
+    as.character(expected_mismatch$USUBJID)
+  )
+
+  expect_equal(
+    as.integer(mismatch$AESEQ),
+    as.integer(expected_mismatch$AESEQ)
   )
 
   expect_equal(

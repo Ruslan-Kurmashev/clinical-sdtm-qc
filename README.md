@@ -6,6 +6,8 @@ data quality assessment using CDISC SDTM demonstration datasets.
 
 **Author:** Ruslan Kurmashev
 
+[![Clinical Data Quality CI](https://github.com/Ruslan-Kurmashev/clinical-sdtm-qc/actions/workflows/qc-tests.yml/badge.svg?branch=main)](https://github.com/Ruslan-Kurmashev/clinical-sdtm-qc/actions/workflows/qc-tests.yml)
+
 ![R](https://img.shields.io/badge/R-4.5.3-276DC3)
 ![SDTM](https://img.shields.io/badge/Data-CDISC%20SDTM-blue)
 ![QC Rules](https://img.shields.io/badge/QC%20Rules-50-blue)
@@ -235,7 +237,7 @@ when the pipeline is executed.
 ## Requirements
 
 - R 4.5.3.
-- Quarto CLI.
+- Quarto CLI (version 1.11.9 verified in cloud CI).
 - Git, if cloning the repository.
 - Internet access for restoring R package dependencies.
 
@@ -313,8 +315,9 @@ Run:
 source("09_code_coverage.R")
 ```
 
-The locally tested QC function library achieved 100% measured
-code coverage.
+The QC function library achieved 100% measured code coverage
+in both the local Windows environment and the independent
+GitHub Actions Linux environment.
 
 This measurement applies specifically to R/qc_functions.R.
 
@@ -378,7 +381,8 @@ The project implements:
 Two independent local R processes generated identical MD5
 checksums for all six analytical CSV outputs.
 
-All 13 integration check groups passed locally.
+All 13 integration check groups passed in both Windows
+and GitHub Actions Linux environments.
 
 ## Continuous Integration
 
@@ -394,7 +398,37 @@ A GitHub Actions workflow is configured to perform:
 8. Quarto report generation.
 9. Analytical reproducibility verification.
 
-The initial cloud CI execution must still be verified.
+**Continuous integration status: successfully verified.**
+
+The first GitHub Actions run completed successfully on
+5 December 2026 using Ubuntu 24.04 and R 4.5.3.
+
+All configured workflow steps passed, including dependency
+restoration, automated testing, clinical output validation
+and Quarto HTML report generation.
+
+| Validation metric | Windows | GitHub Actions (Linux) |
+|---|---:|---:|
+| Clinical records analysed | 2,088 | 2,088 |
+| QC rules | 50 | 50 |
+| Variables profiled | 80 | 80 |
+| Error rule-record pairs | 37 | 37 |
+| Unique AE records with errors | 34 | 34 |
+| Affected subjects | 21 | 21 |
+| QC function library coverage | 100% | 100% |
+| Integration checks | 13/13 | 13/13 |
+| Deterministic CSV checks | 6/6 | 6/6 |
+| HTML report generation | PASS | PASS |
+
+Deterministic CSV reproducibility was verified independently
+within each operating environment. Byte-level equivalence
+between Windows and Linux was not separately assessed.
+
+Verified cloud execution:
+
+[GitHub Actions run #1](https://github.com/Ruslan-Kurmashev/clinical-sdtm-qc/actions/runs/47584216995)
+
+Validated commit: `c158268`.
 
 The configured minimum QC library coverage threshold is 90%.
 
@@ -421,6 +455,14 @@ Pilot Project and are acknowledged accordingly.
 https://github.com/cdisc-org/sdtm-adam-pilot-project
 
 The original datasets are not redistributed in this repository.
+
+The Apache-2.0 license applies to the project's original
+software code and does not supersede the terms applicable
+to third-party software or CDISC demonstration datasets.
+
+Users should consult the original CDISC Pilot Project
+repository for the applicable data usage conditions
+and attribution requirements.
 
 Generated subject-level outputs and detailed HTML reports are
 excluded from version control by default.
